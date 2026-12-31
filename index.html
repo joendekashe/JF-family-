@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Famille sur la carte</title>
+
+<!-- La bibliothèque Leaflet sert à dessiner la carte (cartes OpenStreetMap, gratuites) -->
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+
+<style>
+  /* ====== COULEURS : change ces valeurs pour changer le style de l'appli ====== */
+  :root {
+    --fond: #f4f1ea;
+    --texte: #1b1b1b;
+    --principal: #0b6e4f;   /* vert : boutons et marqueurs */
+    --danger: #b3261e;      /* rouge : bouton pour couper le partage */
+    --carte-fond: #ffffff;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--fond);
+    color: var(--texte);
+    font-size: 17px;
+  }
+  h1 { font-size: 28px; margin: 0 0 8px; line-height: 1.1; }
+  p { margin: 0 0 14px; line-height: 1.5; }
+
+  /* ----- Écran 1 : l'accord ----- */
+  #ecran-accord {
+    max-width: 480px;
+    margin: 0 auto;
+    padding: 28px 18px;
+  }
+  .boite {
+    background: var(--carte-fond);
+    border-radius: 14px;
+    padding: 20px;
+    margin-top: 16px;
+  }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input[type=text] {
+    width: 100%;
+    font-size: 17px;
+    padding: 12px;
+    border: 2px solid #c9c4b8;
+    border-radius: 10px;
+    margin-bottom: 16px;
+  }
+  .case { display: flex; gap: 10px; align-items: flex-start; font-weight: 400; }
+  .case input { width: 24px; height: 24px; margin-top: 2px; flex: none; }
+  button {
+    width: 100%;
+    font-size: 18px;
+    font-weight: 700;
+    padding: 14px;
+    border: 0;
+    border-radius: 12px;
+    color: #fff;
+    background: var(--principal);
+    margin-top: 16px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .erreur { color: var(--danger); font-weight: 600; min-height: 1.5em; margin-top: 10px; }
+
+  /* ----- Écran 2 : la carte ----- */
+  #ecran-carte { display: none; height: 100vh; flex-direction: column; }
+  #barre {
+    display: flex; gap: 10px; align-items: center;
+    padding: 10px 12px; background: var(--carte-fond);
+  }
+  #etat { flex: 1; font-weight: 600; }
+  #bouton-arreter {
+    width: auto; margin: 0; padding: 12px 16px; font-size: 16px;
+    background: var(--danger);
+  }
+  #carte { flex: 1; }
+  #membres { background: var(--carte-fond); padding: 10px 12px; font-size: 15px; }
+
+  /* L'étiquette avec le prénom sur la carte */
+  .etiquette {
+    background: var(--principal); color: #fff; font-weight: 700;
+    padding: 4px 10px; border-radius: 20px; white-space: nowrap;
+    box-shadow: 0 1px 4px rgba(0,0,0,.3);
+  }
+</style>
+</head>
+<body>
+
+<!-- ================= ÉCRAN 1 : demander l'accord ================= -->
+<div id="ecran-accord">
+  <h1>Famille sur la carte</h1>
+  <p>Cette page montre ta position sur une carte, seulement si tu es d'accord. Tu peux arrêter à tout moment.</p>
+
+  <div class="boite">
+    <label for="prenom">Ton prénom</label>
+    <input type="text" id="prenom" placeholder="Par exemple : Joël" maxlength="30">
+
+    <label class="case">
+      <input type="checkbox" id="accord">
+      <span>J'accepte de partager ma position. Je sais que je peux arrêter le partage quand je veux avec le bouton rouge.</span>
+    </label>
+
+    <button id="bouton-commencer" disabled>Commencer le partage</button>
+    <div class="erreur" id="message-erreur"></div>
+  </div>
+</div>
+
+<!-- ================= ÉCRAN 2 : la carte ================= -->
+<div id="ecran-carte">
+  <div id="barre">
+    <span id="etat">Recherche de ta position...</span>
+    <button id="bouton-arreter">Arrêter le partage</button>
+  </div>
+  <div id="carte"></div>
+  <div id="membres"></div>
+</div>
+
+<script>
+{
+  // ====== RÉGLAGES : tu peux changer ces valeurs ======
+  const CENTRE_DEPART = [-4.325, 15.322]; // Kinshasa (latitude, longitude)
+  const ZOOM_DEPART = 12;                 // plus le chiffre est grand, plus on voit de près
+
+  // On récupère les éléments de la page par leur "id"
+  const champPrenom = document.getElementById("prenom");
+  const caseAccord = document.getElementById("accord");
+  const boutonCommencer = document.getElementById("bouton-commencer");
+  const boutonArreter = document.getElementById("bouton-arreter");
+  const messageErreur = document.getElementById("message-erreur");
+  const texteEtat = document.getElementById("etat");
+  const listeMembres = document.getElementById("membres");
+
+  let carte = null;          // la carte (créée une seule fois)
+  let suivi = null;          // le numéro du suivi GPS, pour pouvoir l'arrêter
+  const membres = {};        // tous les membres affichés : { prénom: marqueur }
+
+  // On se souvient du prénom sur ce téléphone (pas de la position)
+  try { champPrenom.value = localStorage.getItem("prenom") || ""; } catch (e) {}
+
+  // ----- 1. Le bouton "Commencer" ne marche que si prénom + case cochée -----
+  function verifierFormulaire() {
+    const ok = champPrenom.value.trim() !== "" && caseAccord.checked;
+    boutonCommencer.disabled = !ok;
+  }
+  champPrenom.addEventListener("input", verifierFormulaire);
+  caseAccord.addEventListener("change", verifierFormulaire);
+  verifierFormulaire();
+
+  // ----- 2. Commencer le partage -----
+  boutonCommencer.addEventListener("click", () => {
+    if (!("geolocation" in navigator)) {
+      messageErreur.textContent = "Ce navigateur ne sait pas donner la position.";
+      return;
+    }
+    const prenom = champPrenom.value.trim();
+    try { localStorage.setItem("prenom", prenom); } catch (e) {}
+
+    // On change d'écran
+    document.getElementById("ecran-accord").style.display = "none";
+    document.getElementById("ecran-carte").style.display = "flex";
+    preparerCarte();
+    texteEtat.textContent = "Recherche de ta position...";
+
+    // Le téléphone demande lui-même l'autorisation, puis donne la position
+    // à chaque fois qu'elle change (watchPosition = "surveiller la position")
+    suivi = navigator.geolocation.watchPosition(
+      (position) => {
+        const lat = position.coords.latitude;
+        const lng = position.coords.longitude;
+        afficherMembre(prenom, lat, lng);
+        texteEtat.textContent = "Partage actif";
+      },
+      (erreur) => {
+        if (erreur.code === 1) {
+          texteEtat.textContent = "Tu as refusé la position.";
+        } else {
+          texteEtat.textContent = "Position introuvable pour l'instant.";
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 }
+    );
+  });
+
+  // ----- 3. Créer la carte (une seule fois) -----
+  function preparerCarte() {
+    if (carte) { carte.invalidateSize(); return; }
+    carte = L.map("carte").setView(CENTRE_DEPART, ZOOM_DEPART);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "© OpenStreetMap"
+    }).addTo(carte);
+  }
+
+  // ----- 4. Mettre (ou déplacer) un membre sur la carte -----
+  // Plus tard, quand toute la famille sera connectée, c'est cette même
+  // fonction qu'on appellera pour chaque personne.
+  function afficherMembre(prenom, lat, lng) {
+    if (membres[prenom]) {
+      membres[prenom].setLatLng([lat, lng]);        // il existe : on le déplace
+    } else {
+      const icone = L.divIcon({
+        className: "",
+        html: '<div class="etiquette"></div>',
+        iconAnchor: [20, 14]
+      });
+      const marqueur = L.marker([lat, lng], { icon: icone }).addTo(carte);
+      marqueur.getElement().querySelector(".etiquette").textContent = prenom;
+      membres[prenom] = marqueur;
+      carte.setView([lat, lng], 15);               // première fois : on zoome dessus
+    }
+    mettreAJourListe();
+  }
+
+  function mettreAJourListe() {
+    const noms = Object.keys(membres);
+    listeMembres.textContent = noms.length
+      ? "Sur la carte : " + noms.join(", ")
+      : "Personne ne partage sa position.";
+  }
+
+  // ----- 5. Arrêter le partage : on coupe le GPS et on retire le marqueur -----
+  boutonArreter.addEventListener("click", () => {
+    if (suivi !== null) {
+      navigator.geolocation.clearWatch(suivi);
+      suivi = null;
+    }
+    const prenom = champPrenom.value.trim();
+    if (membres[prenom]) {
+      carte.removeLayer(membres[prenom]);
+      delete membres[prenom];
+    }
+    caseAccord.checked = false;   // il faudra redonner son accord pour reprendre
+    verifierFormulaire();
+    document.getElementById("ecran-carte").style.display = "none";
+    document.getElementById("ecran-accord").style.display = "block";
+    messageErreur.textContent = "Partage arrêté. Ta position n'est plus envoyée.";
+  });
+}
+</script>
+</body>
+</html>
